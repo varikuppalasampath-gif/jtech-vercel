@@ -41,35 +41,103 @@ export function Audience({ title = 'Built for the people who run plants', items 
 }
 
 export function About({ showPhoto = false }) {
-  const textBlock = (
-    <>
-      <p className="lead first">Jtech Mechatronics and AI Solutions Pvt. Ltd. is led by Managing Director Pejjai Janardhan Reddy and based in Hyderabad. We combine electronics, control engineering and software so one team can take a product or plant system from idea to commissioning.</p>
-      <p className="lead">Every project starts with a conversation about your actual requirement.</p>
-    </>
-  )
+  if (!showPhoto) {
+    return (
+      <section className="sec alt">
+        <div className="wrap split">
+          <motion.h2 {...rise}>An engineering partner, not just a supplier</motion.h2>
+          <motion.div {...rise}>
+            <p className="lead first">Jtech Mechatronics and AI Solutions Pvt. Ltd. is led by Managing Director Pejjai Janardhan Reddy and based in Hyderabad. We combine electronics, control engineering and software so one team can take a product or plant system from idea to commissioning.</p>
+            <p className="lead">Every project starts with a conversation about your actual requirement.</p>
+          </motion.div>
+        </div>
+      </section>
+    )
+  }
 
   return (
-    <section className="sec alt">
-      <div className={showPhoto ? 'wrap split split-about' : 'wrap split'}>
-        <motion.h2 {...rise}>An engineering partner, not just a supplier</motion.h2>
-        {showPhoto ? (
-          <motion.div className="about-leader" {...rise}>
-            <figure className="about-photo-card">
+    <section className="about-showcase" aria-labelledby="about-partner-heading">
+      <div className="about-tech-bg" aria-hidden="true">
+        <svg className="about-tech-svg" viewBox="0 0 1440 600" fill="none" preserveAspectRatio="xMidYMid slice">
+          <defs>
+            <pattern id="about-dot-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+              <circle cx="1.5" cy="1.5" r="1.2" fill="#2563EB" fillOpacity="0.14" />
+            </pattern>
+            <linearGradient id="about-net-line" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#2563EB" stopOpacity="0.18" />
+              <stop offset="100%" stopColor="#142B55" stopOpacity="0.04" />
+            </linearGradient>
+          </defs>
+          <rect width="1440" height="600" fill="url(#about-dot-grid)" />
+          <path d="M-40 120 L260 210 L540 90 L920 260 L1220 130 L1480 240" stroke="url(#about-net-line)" strokeWidth="1.25" />
+          <path d="M80 490 L380 390 L760 480 L1080 340 L1410 430" stroke="url(#about-net-line)" strokeWidth="1.25" />
+          <path d="M260 210 L380 390 M540 90 L760 480 M920 260 L1080 340" stroke="#2563EB" strokeOpacity="0.09" strokeWidth="1" strokeDasharray="4 5" />
+          <circle cx="260" cy="210" r="3.5" fill="#2563EB" fillOpacity="0.24" />
+          <circle cx="540" cy="90" r="4" fill="#2563EB" fillOpacity="0.2" />
+          <circle cx="920" cy="260" r="3.5" fill="#142B55" fillOpacity="0.2" />
+          <circle cx="1220" cy="130" r="4" fill="#2563EB" fillOpacity="0.22" />
+          <circle cx="380" cy="390" r="3.5" fill="#142B55" fillOpacity="0.18" />
+          <circle cx="760" cy="480" r="3.5" fill="#2563EB" fillOpacity="0.2" />
+          <circle cx="1080" cy="340" r="4" fill="#2563EB" fillOpacity="0.22" />
+        </svg>
+      </div>
+
+      <div className="wrap about-showcase-grid">
+        <motion.div
+          className="about-col-left"
+          initial={{ opacity: 0, y: 22 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, margin: '-60px' }}
+          transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
+        >
+          <span className="about-eyebrow">
+            <span className="about-eyebrow-dot" aria-hidden="true" />
+            Leadership &amp; Engineering
+          </span>
+          <h2 id="about-partner-heading" className="about-hero-title">
+            An <span className="about-title-grad">engineering partner</span>, not just a supplier.
+          </h2>
+          <div className="about-accent-bar" aria-hidden="true" />
+        </motion.div>
+
+        <motion.div
+          className="about-col-center"
+          initial={{ opacity: 0, y: 26 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, margin: '-60px' }}
+          transition={{ duration: 0.6, delay: 0.1, ease: [0.22, 1, 0.36, 1] }}
+        >
+          <figure className="md-profile-card">
+            <div className="md-photo-frame">
               <img
                 src="/images/pejjai-janardhan-reddy.jpg"
                 alt="Pejjai Janardhan Reddy, Managing Director of Jtech Mechatronics and AI Solutions Pvt. Ltd."
-                className="about-photo"
+                className="md-photo"
               />
-              <figcaption className="about-photo-cap">
-                <strong>Pejjai Janardhan Reddy</strong>
-                <span>Managing Director</span>
-              </figcaption>
-            </figure>
-            <div>{textBlock}</div>
-          </motion.div>
-        ) : (
-          <motion.div {...rise}>{textBlock}</motion.div>
-        )}
+            </div>
+            <figcaption className="md-profile-meta">
+              <strong className="md-name">Pejjai Janardhan Reddy</strong>
+              <span className="md-role">Managing Director</span>
+            </figcaption>
+          </figure>
+        </motion.div>
+
+        <motion.div
+          className="about-col-right"
+          initial={{ opacity: 0, y: 26 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, margin: '-60px' }}
+          transition={{ duration: 0.6, delay: 0.2, ease: [0.22, 1, 0.36, 1] }}
+        >
+          <div className="about-intro-card">
+            <p className="about-intro-lead">
+              Jtech Mechatronics and AI Solutions Pvt. Ltd. is led by Managing Director Pejjai Janardhan Reddy and based in Hyderabad. We combine electronics, control engineering and software so one team can take a product or plant system from idea to commissioning.
+            </p>
+            <p className="about-intro-sub">
+              Every project starts with a conversation about your actual requirement.
+            </p>
+          </div>
+        </motion.div>
       </div>
     </section>
   )
