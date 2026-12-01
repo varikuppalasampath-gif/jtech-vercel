@@ -40,15 +40,36 @@ export function Audience({ title = 'Built for the people who run plants', items 
   )
 }
 
-export function About() {
+export function About({ showPhoto = false }) {
+  const textBlock = (
+    <>
+      <p className="lead first">Jtech Mechatronics and AI Solutions Pvt. Ltd. is led by Managing Director Pejjai Janardhan Reddy and based in Hyderabad. We combine electronics, control engineering and software so one team can take a product or plant system from idea to commissioning.</p>
+      <p className="lead">Every project starts with a conversation about your actual requirement.</p>
+    </>
+  )
+
   return (
     <section className="sec alt">
-      <div className="wrap split">
+      <div className={showPhoto ? 'wrap split split-about' : 'wrap split'}>
         <motion.h2 {...rise}>An engineering partner, not just a supplier</motion.h2>
-        <motion.div {...rise}>
-          <p className="lead first">Jtech Mechatronics and AI Solutions Pvt. Ltd. is led by Managing Director Pejjai Janardhan Reddy and based in Hyderabad. We combine electronics, control engineering and software so one team can take a product or plant system from idea to commissioning.</p>
-          <p className="lead">Every project starts with a conversation about your actual requirement.</p>
-        </motion.div>
+        {showPhoto ? (
+          <motion.div className="about-leader" {...rise}>
+            <figure className="about-photo-card">
+              <img
+                src="/images/pejjai-janardhan-reddy.jpg"
+                alt="Pejjai Janardhan Reddy, Managing Director of Jtech Mechatronics and AI Solutions Pvt. Ltd."
+                className="about-photo"
+              />
+              <figcaption className="about-photo-cap">
+                <strong>Pejjai Janardhan Reddy</strong>
+                <span>Managing Director</span>
+              </figcaption>
+            </figure>
+            <div>{textBlock}</div>
+          </motion.div>
+        ) : (
+          <motion.div {...rise}>{textBlock}</motion.div>
+        )}
       </div>
     </section>
   )

@@ -5,7 +5,7 @@ export default function About() {
   return (
     <>
       <PageHead title="About Us" text="An engineering team combining electronics, control and software." />
-      <AboutSection />
+      <AboutSection showPhoto />
       <Approach />
       <Audience />
     </>
