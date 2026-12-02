@@ -10,6 +10,33 @@ const envPath = path.join(rootDir, '.env')
 const EXPECTED_DB_NAME = 'jtech_db'
 
 /**
+ * Classify a MySQL error into a safe category for server logs
+ * without exposing credentials, usernames, hostnames, or client IPs.
+ */
+export function classifyMysqlError(err) {
+  const code = err?.code || ''
+  if (code === 'ER_ACCESS_DENIED_ERROR' || code === 'ER_ACCESS_DENIED_NO_PASSWORD_ERROR') {
+    return 'AUTH_OR_IP_DENIED (MySQL rejected credentials or server outbound IP is not allowed in Remote MySQL)'
+  }
+  if (code === 'ER_DBACCESS_DENIED_ERROR' || code === 'ER_BAD_DB_ERROR') {
+    return 'DB_ACCESS_OR_NOT_FOUND (Target schema jtech_db not accessible or missing)'
+  }
+  if (code === 'ETIMEDOUT' || code === 'ECONNRESET' || code === 'PROTOCOL_CONNECTION_LOST') {
+    return 'CONNECTION_TIMEOUT_OR_LOST (MySQL host unreachable, port blocked, or connection dropped)'
+  }
+  if (code === 'ECONNREFUSED') {
+    return 'CONNECTION_REFUSED (MySQL service refused connection on configured host/port)'
+  }
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+    return 'DNS_RESOLUTION_FAILED (Configured CUSTOM_DB_HOST hostname could not be resolved)'
+  }
+  if (code === 'ER_NO_SUCH_TABLE') {
+    return 'MISSING_TABLE (Required table does not exist in jtech_db)'
+  }
+  return `MYSQL_ERROR (${code || 'UNKNOWN'})`
+}
+
+/**
  * Load key=value pairs from root .env file if present without overwriting
  * existing process.env values provided by the hosting environment.
  */
@@ -161,20 +188,21 @@ export async function initializeDatabase() {
     return { ok: true }
   } catch (err) {
     dbReady = false
-    console.error('[DB Config] MySQL connection/verification failed:', err.code || err.message)
-    return { ok: false, error: err.message }
+    console.error(`[DB Config] Startup verification failed — ${classifyMysqlError(err)}`)
+    return { ok: false, category: classifyMysqlError(err) }
   } finally {
     if (conn) conn.release()
   }
 }
 
 /**
- * Lightweight runtime connectivity check for diagnostic endpoint.
+ * Lightweight runtime connectivity check for /api/health and /api/db-diagnostic.
  * Never returns credentials, hostnames, or raw error details.
  */
 export async function verifyDatabaseConnection() {
   if (!pool) {
-    return { ok: false }
+    dbReady = false
+    return { ok: false, category: 'POOL_NOT_CONFIGURED' }
   }
   let conn = null
   try {
@@ -182,12 +210,17 @@ export async function verifyDatabaseConnection() {
     await conn.ping()
     const [[row]] = await conn.query('SELECT DATABASE() AS database_name')
     if (row?.database_name !== EXPECTED_DB_NAME) {
-      return { ok: false }
+      dbReady = false
+      console.error(`[DB Health] Schema mismatch: expected ${EXPECTED_DB_NAME}.`)
+      return { ok: false, category: 'SCHEMA_MISMATCH' }
     }
+    dbReady = true
     return { ok: true }
   } catch (err) {
-    console.error('[DB Diagnostic Error]:', err.code || err.message)
-    return { ok: false }
+    dbReady = false
+    const category = classifyMysqlError(err)
+    console.error(`[DB Health] Connection check failed — ${category}`)
+    return { ok: false, category }
   } finally {
     if (conn) conn.release()
   }

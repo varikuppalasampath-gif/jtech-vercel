@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { getPool, initializeDatabase, verifyDatabaseConnection, isDatabaseReady } from '../config/db.js'
+import { getPool, initializeDatabase, verifyDatabaseConnection, classifyMysqlError } from '../config/db.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const dist = path.join(__dirname, '..', 'dist')
@@ -26,11 +26,6 @@ app.use(helmet({
   },
 }))
 app.use(express.json({ limit: '20kb' }))
-
-// Verify jtech_db connection and ensure required tables exist (non-destructive)
-initializeDatabase().catch(err => {
-  console.error('[DB Startup Error]:', err.message || err)
-})
 
 const schema = z.object({
   name: z.string().trim().min(2).max(100),
@@ -74,12 +69,15 @@ if (RESEND_API_KEY) {
   console.error('✗ RESEND_API_KEY not set — enquiry emails will fail. Set it in GoDaddy environment variables.')
 }
 
-app.get('/api/health', (_req, res) => res.json({
-  ok: true,
-  uptime: Math.round(process.uptime()),
-  mail: lastMailStatus,
-  db: isDatabaseReady() ? 'connected' : 'disconnected'
-}))
+app.get('/api/health', async (_req, res) => {
+  const check = await verifyDatabaseConnection()
+  return res.json({
+    ok: true,
+    uptime: Math.round(process.uptime()),
+    mail: lastMailStatus,
+    db: check.ok ? 'connected' : 'disconnected',
+  })
+})
 
 // Admin authentication middleware (requires ADMIN_KEY in environment; no hardcoded fallback)
 function requireAdminAuth(req, res, next) {
@@ -203,7 +201,7 @@ app.all('/api/visitors', async (req, res) => {
       daily_stats: Array.isArray(dailyRows) ? dailyRows.map(r => ({ visit_date: r.visit_date, visitors: Number(r.visitors) })) : [],
     })
   } catch (err) {
-    console.error('[Visitors DB Error]:', err.code || err.message)
+    console.error('[Visitors DB Error]:', classifyMysqlError(err))
     return res.status(503).json({
       ok: false,
       error: 'Visitor analytics database query failed.',
@@ -252,7 +250,7 @@ app.post('/api/enquiry', limiter, async (req, res) => {
         [d.name, d.company || '', d.email, d.phone || '', d.topic || '', d.message]
       )
     } catch (err) {
-      console.error('[Enquiries DB Insert Error]:', err.code || err.message)
+      console.error('[Enquiries DB Insert Error]:', classifyMysqlError(err))
     }
   } else {
     console.error('[Enquiries DB Error]: MySQL pool is not configured or unavailable.')
@@ -370,7 +368,7 @@ app.get('/api/admin/enquiries', requireAdminAuth, async (req, res) => {
     const [rows] = await db.query('SELECT * FROM enquiries ORDER BY id DESC LIMIT 100');
     return res.json({ ok: true, source: 'database', count: rows.length, enquiries: rows });
   } catch (e) {
-    console.error('Admin enquiries query error:', e.code || e.message);
+    console.error('[Admin Enquiries DB Error]:', classifyMysqlError(e));
     return res.status(500).json({ ok: false, error: 'Failed to fetch enquiries.' });
   }
 });
@@ -406,7 +404,7 @@ app.get('/api/admin/visitors', requireAdminAuth, async (req, res) => {
         visitor_events: recentEvents,
       });
     } catch (e) {
-      console.error('Admin visitors query error:', e.code || e.message);
+      console.error('[Admin Visitors DB Error]:', classifyMysqlError(e));
       return res.status(500).json({ ok: false, error: 'Failed to fetch visitor records.' });
     }
 });
@@ -433,6 +431,13 @@ if (fs.existsSync(dist)) {
 }
 const port = Number(process.env.PORT) || 3000;
 const host = '0.0.0.0';
+
+try {
+  await initializeDatabase();
+} catch (err) {
+  console.error('[DB Startup Error]:', classifyMysqlError(err));
+}
+
 app.listen(port, host, () => console.log(`Jtech site running on http://${host}:${port}`));
 
 // Process safety: prevent unhandled errors from terminating Node.js
