@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import mysql from 'mysql2/promise'
+import db from '../config/db.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const dist = path.join(__dirname, '..', 'dist')
@@ -27,79 +27,22 @@ app.use(helmet({
 }))
 app.use(express.json({ limit: '20kb' }))
 
-// Load .env file if present in project root
-const envPath = path.join(__dirname, '..', '.env')
-let envFileFound = false
-if (fs.existsSync(envPath)) {
-  try {
-    const envLines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/)
-    envFileFound = true
-    for (const line of envLines) {
-      const trimmed = line.trim()
-      if (!trimmed || trimmed.startsWith('#')) continue
-      const eq = trimmed.indexOf('=')
-      if (eq !== -1) {
-        const k = trimmed.slice(0, eq).trim()
-        let v = trimmed.slice(eq + 1).trim()
-        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-          v = v.slice(1, -1)
-        }
-        if (k) {
-          process.env[k] = v
-        }
-      }
-    }
-  } catch (err) {
-    console.error('Error loading .env file:', err.message)
-  }
-}
-
-// MySQL database connection pool (auto-configured via GoDaddy secrets or environment variables)
-// Supports CUSTOM_DB_* or TARGET_DB_* overrides if hosting provider locks default DB_NAME
-let db = null
-const DB_HOST = process.env.CUSTOM_DB_HOST || process.env.TARGET_DB_HOST || process.env.DB_HOST || 'localhost'
-const DB_PORT = process.env.CUSTOM_DB_PORT || process.env.TARGET_DB_PORT || process.env.DB_PORT || '3306'
-const DB_NAME = process.env.CUSTOM_DB_NAME || process.env.TARGET_DB_NAME || process.env.DB_NAME || 'jtech_db'
-const DB_USER = process.env.CUSTOM_DB_USER || process.env.TARGET_DB_USER || process.env.DB_USER
-const DB_PASSWORD = process.env.CUSTOM_DB_PASSWORD || process.env.TARGET_DB_PASSWORD || process.env.DB_PASSWORD || process.env.DB_PASS || ''
-const DB_CHARSET = process.env.CUSTOM_DB_CHARSET || process.env.DB_CHARSET || 'utf8mb4'
-
-if (DB_NAME && DB_USER) {
-  try {
-    db = mysql.createPool({
-      host: DB_HOST,
-      port: Number(DB_PORT || '3306'),
-      user: DB_USER,
-      password: DB_PASSWORD,
-      database: DB_NAME,
-      charset: DB_CHARSET || 'utf8mb4',
-      timezone: '+05:30',
-      waitForConnections: true,
-      connectionLimit: 10,
-      queueLimit: 0,
-      enableKeepAlive: true,
-      keepAliveInitialDelay: 10000,
-    })
-    console.log(`✓ Attached GoDaddy MySQL database: ${DB_NAME} on ${DB_HOST}:${DB_PORT} (charset: ${DB_CHARSET})`)
-    // Ensure enquiries table exists in GoDaddy MySQL database
-    db.query(`
-      CREATE TABLE IF NOT EXISTS enquiries (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        name VARCHAR(100) NOT NULL,
-        company VARCHAR(120),
-        email VARCHAR(120) NOT NULL,
-        phone VARCHAR(30),
-        topic VARCHAR(80),
-        message TEXT NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      )
-    `).catch(err => console.error('Enquiries table init error:', err.message))
-  } catch (err) {
-    console.error('MySQL pool initialization error:', err.message)
-    db = null
-  }
+// Ensure enquiries table exists in GoDaddy MySQL database (non-destructive)
+if (db) {
+  db.query(`
+    CREATE TABLE IF NOT EXISTS enquiries (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(100) NOT NULL,
+      company VARCHAR(120),
+      email VARCHAR(120) NOT NULL,
+      phone VARCHAR(30),
+      topic VARCHAR(80),
+      message TEXT NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `).catch(err => console.error('Enquiries table init error:', err.message || err.code || err))
 } else {
-  console.log('ℹ No DB_NAME/DB_USER detected in environment; using fallback file storage for visitor analytics.')
+  console.log('ℹ No MySQL pool active; using fallback file storage for visitor analytics and enquiries.')
 }
 
 const schema = z.object({
@@ -151,155 +94,70 @@ app.get('/api/health', (_req, res) => res.json({
   db: db ? 'connected' : 'disabled'
 }))
 
-// Temporary production MySQL diagnostic endpoint
-app.get('/api/db-diagnostic', async (req, res) => {
+// Admin authentication middleware (requires ADMIN_KEY in environment; no hardcoded fallback)
+function requireAdminAuth(req, res, next) {
+  const adminKey = process.env.ADMIN_KEY
+  if (!adminKey) {
+    return res.status(403).json({ ok: false, error: 'Admin access is not configured.' })
+  }
+
+  const authHeader = req.headers.authorization || ''
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+  const provided = String(req.headers['x-admin-key'] || bearerToken || req.query.key || '')
+
+  if (!provided) {
+    return res.status(401).json({ ok: false, error: 'Unauthorized' })
+  }
+
+  const expectedBuf = Buffer.from(adminKey, 'utf8')
+  const providedBuf = Buffer.from(provided, 'utf8')
+  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+    return res.status(401).json({ ok: false, error: 'Unauthorized' })
+  }
+
+  return next()
+}
+
+// Secure database diagnostic endpoint (disabled in production by default, admin-only)
+app.get('/api/db-diagnostic', (req, res, next) => {
+  const isProd = process.env.NODE_ENV === 'production'
+  const diagnosticsEnabled = process.env.ENABLE_DB_DIAGNOSTICS === 'true'
+  const diagnosticsDisabled = process.env.ENABLE_DB_DIAGNOSTICS === 'false'
+
+  if ((isProd && !diagnosticsEnabled) || diagnosticsDisabled) {
+    return res.status(404).json({ ok: false, error: 'Not found' })
+  }
+  return next()
+}, requireAdminAuth, async (_req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0')
   res.setHeader('Pragma', 'no-cache')
   res.setHeader('Expires', '0')
 
-  // Optional secure admin token check
-  const token = req.query.key || req.headers['x-admin-key']
-  const adminKey = process.env.ADMIN_KEY || 'jtech2026'
-  if (token && token !== adminKey) {
-    return res.status(401).json({ connection: 'UNAUTHORIZED', error: 'Invalid admin key' })
-  }
+  const timestamp = new Date().toISOString()
 
-  // 1. Verify existing MySQL connection pool availability
   if (!db) {
     return res.status(503).json({
-      connection: 'NOT_CONFIGURED',
-      error: 'MySQL connection pool is not configured or initialized.',
-      env_detected: {
-        DB_NAME: process.env.DB_NAME || '(not set)',
-        CUSTOM_DB_NAME: process.env.CUSTOM_DB_NAME || '(not set)',
-        DB_USER: process.env.DB_USER || '(not set)',
-        CUSTOM_DB_USER: process.env.CUSTOM_DB_USER || '(not set)',
-        DB_HOST: process.env.DB_HOST || '(not set)',
-        CUSTOM_DB_HOST: process.env.CUSTOM_DB_HOST || '(not set)',
-        has_password: Boolean(process.env.CUSTOM_DB_PASSWORD || process.env.DB_PASSWORD || process.env.DB_PASS),
-        env_file_found: envFileFound,
-      },
+      status: 'Disconnected',
+      message: 'Database connection is not available.',
+      timestamp,
     })
   }
 
   let conn = null
   try {
-    // Acquire a connection from the pool
     conn = await db.getConnection()
-
-    // 2. Retrieve actual production database & session details
-    const [[serverInfo]] = await conn.query(`
-      SELECT
-        DATABASE() AS database_name,
-        CURRENT_USER() AS mysql_user,
-        @@hostname AS mysql_host,
-        @@port AS mysql_port
-    `)
-
-    // 3. Inspect visible databases on this MySQL server
-    let visibleDatabases = []
-    try {
-      const [dbs] = await conn.query('SHOW DATABASES')
-      visibleDatabases = dbs.map(d => Object.values(d)[0])
-    } catch (e) {
-      visibleDatabases = [e.message]
-    }
-
-    // 4. Inspect target jtech_db access and schema
-    let targetDbCheck = null
-    try {
-      const [tables] = await conn.query('SHOW TABLES FROM `jtech_db`')
-      const tableNames = tables.map(t => Object.values(t)[0])
-      
-      let jtechEventsRows = null
-      let jtechDaysRows = null
-      let jtechUniqueVisitors = null
-
-      if (tableNames.includes('visitor_events')) {
-        const [[r]] = await conn.query('SELECT COUNT(*) AS total FROM `jtech_db`.visitor_events')
-        jtechEventsRows = Number(r.total)
-      }
-      if (tableNames.includes('unique_visitors_daily')) {
-        const [[r1]] = await conn.query('SELECT COUNT(*) AS total FROM `jtech_db`.unique_visitors_daily')
-        jtechDaysRows = Number(r1.total)
-        const [[r2]] = await conn.query('SELECT COUNT(DISTINCT visitor_id) AS total FROM `jtech_db`.unique_visitors_daily')
-        jtechUniqueVisitors = Number(r2.total)
-      }
-
-      targetDbCheck = {
-        accessible: true,
-        tables: tableNames,
-        has_visitor_events: tableNames.includes('visitor_events'),
-        has_unique_visitors_daily: tableNames.includes('unique_visitors_daily'),
-        has_enquiries: tableNames.includes('enquiries'),
-        visitor_events_rows: jtechEventsRows,
-        visitor_days_rows: jtechDaysRows,
-        unique_visitors: jtechUniqueVisitors,
-      }
-    } catch (e) {
-      targetDbCheck = {
-        accessible: false,
-        error: e.message,
-      }
-    }
-
-    // 5. Retrieve actual visitor table counts for the current database
-    let eventsCount = { total: 0 }
-    let daysCount = { total: 0 }
-    let uniqueCount = { total: 0 }
-    let nullCheck = { null_visitor_ids: 0, empty_visitor_ids: 0 }
-
-    try {
-      const [[ec]] = await conn.query('SELECT COUNT(*) AS total FROM visitor_events')
-      eventsCount = ec
-    } catch (_) {}
-
-    try {
-      const [[dc]] = await conn.query('SELECT COUNT(*) AS total FROM unique_visitors_daily')
-      daysCount = dc
-      const [[uc]] = await conn.query('SELECT COUNT(DISTINCT visitor_id) AS total FROM unique_visitors_daily')
-      uniqueCount = uc
-      const [[nc]] = await conn.query(`
-        SELECT
-          COUNT(*) AS total_rows,
-          SUM(visitor_id IS NULL) AS null_visitor_ids,
-          SUM(visitor_id = '') AS empty_visitor_ids
-        FROM unique_visitors_daily
-      `)
-      nullCheck = nc
-    } catch (_) {}
-
-    // 6. Return structured JSON response
+    await conn.ping()
     return res.json({
-      connection: 'SUCCESS',
-      database: serverInfo?.database_name || null,
-      mysql_user: serverInfo?.mysql_user || null,
-      mysql_host: serverInfo?.mysql_host || null,
-      mysql_port: Number(serverInfo?.mysql_port || 3306),
-      env_detected: {
-        DB_NAME: process.env.DB_NAME || '(not set)',
-        CUSTOM_DB_NAME: process.env.CUSTOM_DB_NAME || '(not set)',
-        DB_USER: process.env.DB_USER || '(not set)',
-        CUSTOM_DB_USER: process.env.CUSTOM_DB_USER || '(not set)',
-        DB_HOST: process.env.DB_HOST || '(not set)',
-        CUSTOM_DB_HOST: process.env.CUSTOM_DB_HOST || '(not set)',
-        has_password: Boolean(process.env.CUSTOM_DB_PASSWORD || process.env.DB_PASSWORD || process.env.DB_PASS),
-        env_file_found: envFileFound,
-      },
-      visible_databases: visibleDatabases,
-      target_jtech_db: targetDbCheck,
-      visitor_events_rows: Number(eventsCount?.total || 0),
-      visitor_days_rows: Number(daysCount?.total || 0),
-      unique_visitors: Number(uniqueCount?.total || 0),
-      null_visitor_ids: Number(nullCheck?.null_visitor_ids || 0),
-      empty_visitor_ids: Number(nullCheck?.empty_visitor_ids || 0),
+      status: 'Connected',
+      message: 'Database connection is healthy.',
+      timestamp,
     })
   } catch (err) {
-    console.error('[DB Diagnostic Error]:', err.message)
-    return res.status(500).json({
-      connection: 'ERROR',
-      error: 'Database query execution failed.',
-      message: err.message,
+    console.error('[DB Diagnostic Error]:', err.message || err.code || err)
+    return res.status(503).json({
+      status: 'Disconnected',
+      message: 'Database connection check failed.',
+      timestamp,
     })
   } finally {
     if (conn) {
@@ -554,11 +412,7 @@ app.post('/api/webhooks/resend', express.raw({ type: 'application/json' }), (req
 })
 
 // Protected admin endpoint to view all captured leads from GoDaddy MySQL or file
-app.get('/api/admin/enquiries', async (req, res) => {
-  const token = req.query.key || req.headers['x-admin-key'];
-  if (token !== (process.env.ADMIN_KEY || 'jtech2026')) {
-    return res.status(401).json({ ok: false, error: 'Unauthorized. Use ?key=jtech2026' });
-  }
+app.get('/api/admin/enquiries', requireAdminAuth, async (req, res) => {
   if (db) {
     try {
       const [rows] = await db.query('SELECT * FROM enquiries ORDER BY id DESC LIMIT 100');
@@ -578,11 +432,7 @@ app.get('/api/admin/enquiries', async (req, res) => {
 });
 
 // Protected admin endpoint to fetch raw visitor database records
-app.get('/api/admin/visitors', async (req, res) => {
-  const token = req.query.key || req.headers['x-admin-key'];
-  if (token !== (process.env.ADMIN_KEY || 'jtech2026')) {
-    return res.status(401).json({ ok: false, error: 'Unauthorized. Use ?key=jtech2026' });
-  }
+app.get('/api/admin/visitors', requireAdminAuth, async (req, res) => {
   if (db) {
     try {
       const [[totalRow]] = await db.query('SELECT COUNT(DISTINCT visitor_id) AS total_visitors FROM unique_visitors_daily');
@@ -610,7 +460,7 @@ app.get('/api/admin/visitors', async (req, res) => {
       });
     } catch (e) {
       console.error('Admin visitors query error:', e.message);
-      return res.status(500).json({ ok: false, error: e.message });
+      return res.status(500).json({ ok: false, error: 'Failed to fetch visitor records.' });
     }
   }
   res.json({ ok: false, source: 'none', error: 'Database connection not active' });

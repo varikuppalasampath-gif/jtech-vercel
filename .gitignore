@@ -3,3 +3,5 @@ node_modules/
 server/enquiries.jsonl
 *.log
 .DS_Store
+
+check-db.js
