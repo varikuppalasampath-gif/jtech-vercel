@@ -7,18 +7,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.join(__dirname, '..')
 const envPath = path.join(rootDir, '.env')
 
-let envFileFound = false
+const EXPECTED_DB_NAME = 'jtech_db'
 
 /**
- * Load key=value pairs from root .env file if present.
- * Existing non-empty process.env values from hosting (e.g. CUSTOM_DB_*) are preserved
- * unless overridden by explicit .env entries in local development.
+ * Load key=value pairs from root .env file if present without overwriting
+ * existing process.env values provided by the hosting environment.
  */
 function loadEnvFile() {
   if (!fs.existsSync(envPath)) return
   try {
     const envLines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/)
-    envFileFound = true
     for (const line of envLines) {
       const trimmed = line.trim()
       if (!trimmed || trimmed.startsWith('#')) continue
@@ -37,54 +35,48 @@ function loadEnvFile() {
       }
     }
   } catch (err) {
-    console.error('[DB Config] Error loading .env file:', err.message)
+    console.error('[DB Config] Failed to read .env file:', err.message)
   }
 }
 
 loadEnvFile()
 
-const DB_HOST =
-  process.env.CUSTOM_DB_HOST ||
-  process.env.TARGET_DB_HOST ||
-  process.env.DB_HOST ||
-  ''
-const DB_PORT = Number(
-  process.env.CUSTOM_DB_PORT ||
-    process.env.TARGET_DB_PORT ||
-    process.env.DB_PORT ||
-    3306
-)
-const DB_NAME =
-  process.env.CUSTOM_DB_NAME ||
-  process.env.TARGET_DB_NAME ||
-  process.env.DB_NAME ||
-  'jtech_db'
-const DB_USER =
-  process.env.CUSTOM_DB_USER ||
-  process.env.TARGET_DB_USER ||
-  process.env.DB_USER ||
-  ''
-const DB_PASSWORD =
-  process.env.CUSTOM_DB_PASSWORD ||
-  process.env.TARGET_DB_PASSWORD ||
-  process.env.DB_PASSWORD ||
-  process.env.DB_PASS ||
-  ''
-const DB_CHARSET =
-  process.env.CUSTOM_DB_CHARSET || process.env.DB_CHARSET || 'utf8mb4'
+// Explicitly read CUSTOM_DB_* variables as the primary configuration.
+// Never fall back to GoDaddy-injected DB_* variables (such as db_wkv0kmp9p4).
+const CUSTOM_DB_HOST = (process.env.CUSTOM_DB_HOST || '').trim()
+const CUSTOM_DB_PORT = Number((process.env.CUSTOM_DB_PORT || '3306').trim())
+const CUSTOM_DB_NAME = (process.env.CUSTOM_DB_NAME || '').trim()
+const CUSTOM_DB_USER = (process.env.CUSTOM_DB_USER || '').trim()
+const CUSTOM_DB_PASSWORD = process.env.CUSTOM_DB_PASSWORD || ''
+const CUSTOM_DB_CHARSET = (process.env.CUSTOM_DB_CHARSET || 'utf8mb4').trim()
 const DB_CONNECT_TIMEOUT = Number(process.env.DB_CONNECT_TIMEOUT || 10000)
 
-let pool = null
+const missingVars = []
+if (!CUSTOM_DB_HOST) missingVars.push('CUSTOM_DB_HOST')
+if (!CUSTOM_DB_NAME) missingVars.push('CUSTOM_DB_NAME')
+if (!CUSTOM_DB_USER) missingVars.push('CUSTOM_DB_USER')
+if (!CUSTOM_DB_PASSWORD) missingVars.push('CUSTOM_DB_PASSWORD')
 
-if (DB_HOST && DB_NAME && DB_USER) {
+let pool = null
+let dbReady = false
+
+if (missingVars.length > 0) {
+  console.error(
+    `[DB Config] Missing required environment variable(s): ${missingVars.join(', ')}. MySQL pool disabled.`
+  )
+} else if (CUSTOM_DB_NAME !== EXPECTED_DB_NAME) {
+  console.error(
+    `[DB Config] Invalid CUSTOM_DB_NAME: expected "${EXPECTED_DB_NAME}". MySQL pool disabled.`
+  )
+} else {
   try {
     pool = mysql.createPool({
-      host: DB_HOST,
-      port: DB_PORT,
-      user: DB_USER,
-      password: DB_PASSWORD,
-      database: DB_NAME,
-      charset: DB_CHARSET,
+      host: CUSTOM_DB_HOST,
+      port: CUSTOM_DB_PORT,
+      user: CUSTOM_DB_USER,
+      password: CUSTOM_DB_PASSWORD,
+      database: CUSTOM_DB_NAME,
+      charset: CUSTOM_DB_CHARSET,
       timezone: '+05:30',
       connectTimeout: DB_CONNECT_TIMEOUT,
       waitForConnections: true,
@@ -93,67 +85,120 @@ if (DB_HOST && DB_NAME && DB_USER) {
       enableKeepAlive: true,
       keepAliveInitialDelay: 10000,
     })
-
-    console.log(
-      `✓ Configured MySQL pool: ${DB_NAME} on ${DB_HOST}:${DB_PORT} (user: ${DB_USER}, charset: ${DB_CHARSET})`
-    )
+    console.log('[DB Config] MySQL connection pool initialized.')
   } catch (err) {
-    console.error('[DB Config] MySQL pool initialization error:', err.message)
+    console.error('[DB Config] Failed to create MySQL pool:', err.message)
     pool = null
   }
-} else {
-  console.warn(
-    '[DB Config] MySQL pool not initialized — missing DB_HOST, DB_NAME, or DB_USER in environment.'
-  )
 }
 
 /**
- * Verify MySQL connectivity and ensure non-destructive tables exist if needed.
- * Never drops or truncates existing tables.
+ * Verify that the pool connects specifically to jtech_db and ensure
+ * required tables exist without dropping or overwriting existing data.
  */
-export async function verifyDatabaseConnection() {
+export async function initializeDatabase() {
   if (!pool) {
-    return {
-      ok: false,
-      error: 'MySQL pool is not configured (missing DB_HOST, DB_NAME, or DB_USER).',
-    }
+    dbReady = false
+    return { ok: false, error: 'Database pool is not configured.' }
   }
 
   let conn = null
   try {
     conn = await pool.getConnection()
     await conn.ping()
-    const [[info]] = await conn.query(
-      'SELECT DATABASE() AS database_name, CURRENT_USER() AS mysql_user, @@hostname AS mysql_host, @@port AS mysql_port'
-    )
-    return {
-      ok: true,
-      database: info?.database_name || DB_NAME,
-      mysql_user: info?.mysql_user || DB_USER,
-      mysql_host: info?.mysql_host || DB_HOST,
-      mysql_port: Number(info?.mysql_port || DB_PORT),
+
+    const [[row]] = await conn.query('SELECT DATABASE() AS database_name')
+    if (row?.database_name !== EXPECTED_DB_NAME) {
+      dbReady = false
+      console.error(
+        `[DB Config] Database verification failed: connected to unexpected schema instead of ${EXPECTED_DB_NAME}.`
+      )
+      await pool.end().catch(() => {})
+      pool = null
+      return { ok: false, error: `Connected database is not ${EXPECTED_DB_NAME}.` }
     }
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS enquiries (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        company VARCHAR(120),
+        email VARCHAR(120) NOT NULL,
+        phone VARCHAR(30),
+        topic VARCHAR(80),
+        message TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `)
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS visitor_events (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        visitor_id CHAR(64) NOT NULL,
+        page_path VARCHAR(255) NOT NULL DEFAULT '/',
+        visited_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        KEY idx_visitor_events_visited_at (visited_at),
+        KEY idx_visitor_events_visitor_id (visitor_id),
+        KEY idx_visitor_events_page_visited (page_path, visited_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `)
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS unique_visitors_daily (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        visitor_id CHAR(64) NOT NULL,
+        visit_date DATE NOT NULL,
+        first_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        UNIQUE KEY uq_unique_visitor_day (visitor_id, visit_date),
+        KEY idx_unique_visitors_visit_date (visit_date)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `)
+
+    dbReady = true
+    console.log(`[DB Config] Connected and verified schema: ${EXPECTED_DB_NAME}`)
+    return { ok: true }
   } catch (err) {
-    console.error('[DB Config] Connection verification failed:', err.message)
-    return {
-      ok: false,
-      code: err.code || null,
-      error: err.message,
-    }
+    dbReady = false
+    console.error('[DB Config] MySQL connection/verification failed:', err.code || err.message)
+    return { ok: false, error: err.message }
   } finally {
     if (conn) conn.release()
   }
 }
 
-export function getDbConfigMeta() {
-  return {
-    host: DB_HOST || '(not set)',
-    port: DB_PORT,
-    database: DB_NAME || '(not set)',
-    user: DB_USER || '(not set)',
-    has_password: Boolean(DB_PASSWORD),
-    env_file_found: envFileFound,
+/**
+ * Lightweight runtime connectivity check for diagnostic endpoint.
+ * Never returns credentials, hostnames, or raw error details.
+ */
+export async function verifyDatabaseConnection() {
+  if (!pool) {
+    return { ok: false }
   }
+  let conn = null
+  try {
+    conn = await pool.getConnection()
+    await conn.ping()
+    const [[row]] = await conn.query('SELECT DATABASE() AS database_name')
+    if (row?.database_name !== EXPECTED_DB_NAME) {
+      return { ok: false }
+    }
+    return { ok: true }
+  } catch (err) {
+    console.error('[DB Diagnostic Error]:', err.code || err.message)
+    return { ok: false }
+  } finally {
+    if (conn) conn.release()
+  }
+}
+
+export function getPool() {
+  return pool
+}
+
+export function isDatabaseReady() {
+  return Boolean(pool && dbReady)
 }
 
 export default pool

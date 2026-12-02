@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import db from '../config/db.js'
+import { getPool, initializeDatabase, verifyDatabaseConnection, isDatabaseReady } from '../config/db.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const dist = path.join(__dirname, '..', 'dist')
@@ -27,23 +27,10 @@ app.use(helmet({
 }))
 app.use(express.json({ limit: '20kb' }))
 
-// Ensure enquiries table exists in GoDaddy MySQL database (non-destructive)
-if (db) {
-  db.query(`
-    CREATE TABLE IF NOT EXISTS enquiries (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      name VARCHAR(100) NOT NULL,
-      company VARCHAR(120),
-      email VARCHAR(120) NOT NULL,
-      phone VARCHAR(30),
-      topic VARCHAR(80),
-      message TEXT NOT NULL,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )
-  `).catch(err => console.error('Enquiries table init error:', err.message || err.code || err))
-} else {
-  console.log('ℹ No MySQL pool active; using fallback file storage for visitor analytics and enquiries.')
-}
+// Verify jtech_db connection and ensure required tables exist (non-destructive)
+initializeDatabase().catch(err => {
+  console.error('[DB Startup Error]:', err.message || err)
+})
 
 const schema = z.object({
   name: z.string().trim().min(2).max(100),
@@ -91,7 +78,7 @@ app.get('/api/health', (_req, res) => res.json({
   ok: true,
   uptime: Math.round(process.uptime()),
   mail: lastMailStatus,
-  db: db ? 'connected' : 'disabled'
+  db: isDatabaseReady() ? 'connected' : 'disconnected'
 }))
 
 // Admin authentication middleware (requires ADMIN_KEY in environment; no hardcoded fallback)
@@ -134,50 +121,36 @@ app.get('/api/db-diagnostic', (req, res, next) => {
   res.setHeader('Expires', '0')
 
   const timestamp = new Date().toISOString()
+  const check = await verifyDatabaseConnection()
 
-  if (!db) {
-    return res.status(503).json({
-      status: 'Disconnected',
-      message: 'Database connection is not available.',
-      timestamp,
-    })
-  }
-
-  let conn = null
-  try {
-    conn = await db.getConnection()
-    await conn.ping()
-    return res.json({
-      status: 'Connected',
-      message: 'Database connection is healthy.',
-      timestamp,
-    })
-  } catch (err) {
-    console.error('[DB Diagnostic Error]:', err.message || err.code || err)
+  if (!check.ok) {
     return res.status(503).json({
       status: 'Disconnected',
       message: 'Database connection check failed.',
       timestamp,
     })
-  } finally {
-    if (conn) {
-      conn.release()
-    }
   }
-})
 
-const visitorsFile = path.join(__dirname, 'visitors.json')
-let visitorData = { total_visitors: 125, today_visitors: 12, today_date: new Date().toISOString().slice(0, 10), unique_ids: [] }
-try {
-  if (fs.existsSync(visitorsFile)) {
-    visitorData = JSON.parse(fs.readFileSync(visitorsFile, 'utf8'))
-  }
-} catch (_) { }
+  return res.json({
+    status: 'Connected',
+    message: 'Database connection is healthy.',
+    timestamp,
+  })
+})
 
 app.all('/api/visitors', async (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0')
   res.setHeader('Pragma', 'no-cache')
   res.setHeader('Expires', '0')
+
+  const db = getPool()
+  if (!db) {
+    console.error('[Visitors DB Error]: MySQL pool is not configured or unavailable.')
+    return res.status(503).json({
+      ok: false,
+      error: 'Visitor analytics database is currently unavailable.',
+    })
+  }
 
   const vid = (req.body && req.body.visitor_id) || req.query.visitor_id
   const pagePath = (req.body && req.body.page_path) || req.query.page_path || '/'
@@ -191,79 +164,51 @@ app.all('/api/visitors', async (req, res) => {
     cleanVid = crypto.createHash('sha256').update((req.ip || '') + (req.headers['user-agent'] || '')).digest('hex')
   }
 
-  // Record in GoDaddy MySQL database if connected
-  if (db) {
-    try {
-      if (req.method === 'POST' && cleanVid) {
-        await db.query(
-          'INSERT INTO visitor_events (visitor_id, page_path, visited_at) VALUES (?, ?, NOW())',
-          [cleanVid, pagePath.slice(0, 255)]
-        )
-        await db.query(
-          'INSERT IGNORE INTO unique_visitors_daily (visitor_id, visit_date, first_seen_at) VALUES (?, CURDATE(), NOW())',
-          [cleanVid]
-        )
-      }
-
-      // 1. Total Visitors (Lifetime): COUNT(DISTINCT visitor_id)
-      const [[totalRow]] = await db.query('SELECT COUNT(DISTINCT visitor_id) AS total_visitors FROM unique_visitors_daily')
-      // 2. Total Unique Visitor-Days: COUNT(*)
-      const [[visitorDaysRow]] = await db.query('SELECT COUNT(*) AS total_visitor_days FROM unique_visitors_daily')
-      // 3. Total Page Views: COUNT(*)
-      const [[viewsRow]] = await db.query('SELECT COUNT(*) AS total_page_views FROM visitor_events')
-      // 4. Today's Unique Visitors: COUNT(DISTINCT visitor_id) WHERE visit_date = CURDATE()
-      const [[todayRow]] = await db.query('SELECT COUNT(DISTINCT visitor_id) AS today_visitors FROM unique_visitors_daily WHERE visit_date = CURDATE()')
-      // 5. Daily Visitor Statistics
-      const [dailyRows] = await db.query('SELECT DATE_FORMAT(visit_date, "%Y-%m-%d") AS visit_date, COUNT(DISTINCT visitor_id) AS visitors FROM unique_visitors_daily GROUP BY visit_date ORDER BY visit_date ASC')
-
-      const total_visitors = Number(totalRow?.total_visitors || 0)
-      const total_visitor_days = Number(visitorDaysRow?.total_visitor_days || 0)
-      const total_page_views = Number(viewsRow?.total_page_views || 0)
-      const today_visitors = Number(todayRow?.today_visitors || 0)
-
-      return res.json({
-        ok: true,
-        source: 'database',
-        total_visitors: Math.max(1, total_visitors),
-        total_visitor_days: Math.max(1, total_visitor_days),
-        total_page_views: Math.max(1, total_page_views),
-        total_views: Math.max(1, total_page_views), // for backward compatibility
-        today_visitors: Math.max(1, today_visitors),
-        daily_stats: Array.isArray(dailyRows) ? dailyRows.map(r => ({ visit_date: r.visit_date, visitors: Number(r.visitors) })) : [],
-      })
-    } catch (err) {
-      console.error('MySQL visitor query error:', err.message)
-      // fallback to file below if database query fails
+  try {
+    if (req.method === 'POST' && cleanVid) {
+      await db.query(
+        'INSERT INTO visitor_events (visitor_id, page_path, visited_at) VALUES (?, ?, NOW())',
+        [cleanVid, pagePath.slice(0, 255)]
+      )
+      await db.query(
+        'INSERT IGNORE INTO unique_visitors_daily (visitor_id, visit_date, first_seen_at) VALUES (?, CURDATE(), NOW())',
+        [cleanVid]
+      )
     }
-  }
 
-  // Fallback: local file tracking if database is not active
-  const today = new Date().toISOString().slice(0, 10)
-  if (visitorData.today_date !== today) {
-    visitorData.today_date = today
-    visitorData.today_visitors = 0
-    visitorData.unique_ids = []
+    // 1. Total Visitors (Lifetime): COUNT(DISTINCT visitor_id)
+    const [[totalRow]] = await db.query('SELECT COUNT(DISTINCT visitor_id) AS total_visitors FROM unique_visitors_daily')
+    // 2. Total Unique Visitor-Days: COUNT(*)
+    const [[visitorDaysRow]] = await db.query('SELECT COUNT(*) AS total_visitor_days FROM unique_visitors_daily')
+    // 3. Total Page Views: COUNT(*)
+    const [[viewsRow]] = await db.query('SELECT COUNT(*) AS total_page_views FROM visitor_events')
+    // 4. Today's Unique Visitors: COUNT(DISTINCT visitor_id) WHERE visit_date = CURDATE()
+    const [[todayRow]] = await db.query('SELECT COUNT(DISTINCT visitor_id) AS today_visitors FROM unique_visitors_daily WHERE visit_date = CURDATE()')
+    // 5. Daily Visitor Statistics
+    const [dailyRows] = await db.query('SELECT DATE_FORMAT(visit_date, "%Y-%m-%d") AS visit_date, COUNT(DISTINCT visitor_id) AS visitors FROM unique_visitors_daily GROUP BY visit_date ORDER BY visit_date ASC')
+
+    const total_visitors = Number(totalRow?.total_visitors || 0)
+    const total_visitor_days = Number(visitorDaysRow?.total_visitor_days || 0)
+    const total_page_views = Number(viewsRow?.total_page_views || 0)
+    const today_visitors = Number(todayRow?.today_visitors || 0)
+
+    return res.json({
+      ok: true,
+      source: 'database',
+      total_visitors,
+      total_visitor_days,
+      total_page_views,
+      total_views: total_page_views,
+      today_visitors,
+      daily_stats: Array.isArray(dailyRows) ? dailyRows.map(r => ({ visit_date: r.visit_date, visitors: Number(r.visitors) })) : [],
+    })
+  } catch (err) {
+    console.error('[Visitors DB Error]:', err.code || err.message)
+    return res.status(503).json({
+      ok: false,
+      error: 'Visitor analytics database query failed.',
+    })
   }
-  if (req.method === 'POST' && cleanVid) {
-    if (!visitorData.unique_ids.includes(cleanVid)) {
-      visitorData.unique_ids.push(cleanVid)
-      visitorData.total_visitors = (visitorData.total_visitors || 0) + 1
-      visitorData.today_visitors = (visitorData.today_visitors || 0) + 1
-      try {
-        fs.writeFileSync(visitorsFile, JSON.stringify(visitorData))
-      } catch (_) { }
-    }
-  }
-  res.json({
-    ok: true,
-    source: 'local_file',
-    total_visitors: visitorData.total_visitors,
-    total_visitor_days: visitorData.total_visitors,
-    total_page_views: (visitorData.total_visitors || 1) * 3,
-    total_views: (visitorData.total_visitors || 1) * 3,
-    today_visitors: visitorData.today_visitors,
-    daily_stats: [{ visit_date: today, visitors: visitorData.today_visitors }],
-  })
 })
 
 app.post('/api/enquiry', limiter, async (req, res) => {
@@ -298,16 +243,20 @@ app.post('/api/enquiry', limiter, async (req, res) => {
     html,
   }
 
-  // 1. Immediately save lead to MySQL database and local disk so no customer enquiry is ever lost
+  // 1. Save lead to jtech_db MySQL database
+  const db = getPool()
   if (db) {
-    db.query(
-      'INSERT INTO enquiries (name, company, email, phone, topic, message) VALUES (?, ?, ?, ?, ?, ?)',
-      [d.name, d.company || '', d.email, d.phone || '', d.topic || '', d.message]
-    ).catch(err => console.error('Enquiries DB insert error:', err.message));
+    try {
+      await db.query(
+        'INSERT INTO enquiries (name, company, email, phone, topic, message) VALUES (?, ?, ?, ?, ?, ?)',
+        [d.name, d.company || '', d.email, d.phone || '', d.topic || '', d.message]
+      )
+    } catch (err) {
+      console.error('[Enquiries DB Insert Error]:', err.code || err.message)
+    }
+  } else {
+    console.error('[Enquiries DB Error]: MySQL pool is not configured or unavailable.')
   }
-  try {
-    fs.appendFileSync(path.join(__dirname, 'enquiries.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...d }) + '\n');
-  } catch (_) { }
 
   // 2. Await the email sending operation and verify provider confirmation
   const delivery = await sendEnquiryNotification(mailOptions);
@@ -411,30 +360,28 @@ app.post('/api/webhooks/resend', express.raw({ type: 'application/json' }), (req
   }
 })
 
-// Protected admin endpoint to view all captured leads from GoDaddy MySQL or file
+// Protected admin endpoint to view all captured leads from jtech_db MySQL
 app.get('/api/admin/enquiries', requireAdminAuth, async (req, res) => {
-  if (db) {
-    try {
-      const [rows] = await db.query('SELECT * FROM enquiries ORDER BY id DESC LIMIT 100');
-      return res.json({ ok: true, source: 'database', count: rows.length, enquiries: rows });
-    } catch (e) {
-      console.error('Admin enquiries query error:', e.message);
-    }
+  const db = getPool()
+  if (!db) {
+    return res.status(503).json({ ok: false, error: 'Database connection not active' });
   }
   try {
-    const file = path.join(__dirname, 'enquiries.jsonl');
-    if (fs.existsSync(file)) {
-      const lines = fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
-      return res.json({ ok: true, source: 'file', count: lines.length, enquiries: lines.reverse() });
-    }
-  } catch (_) {}
-  res.json({ ok: true, source: 'none', count: 0, enquiries: [] });
+    const [rows] = await db.query('SELECT * FROM enquiries ORDER BY id DESC LIMIT 100');
+    return res.json({ ok: true, source: 'database', count: rows.length, enquiries: rows });
+  } catch (e) {
+    console.error('Admin enquiries query error:', e.code || e.message);
+    return res.status(500).json({ ok: false, error: 'Failed to fetch enquiries.' });
+  }
 });
 
 // Protected admin endpoint to fetch raw visitor database records
 app.get('/api/admin/visitors', requireAdminAuth, async (req, res) => {
-  if (db) {
-    try {
+  const db = getPool()
+  if (!db) {
+    return res.status(503).json({ ok: false, error: 'Database connection not active' });
+  }
+  try {
       const [[totalRow]] = await db.query('SELECT COUNT(DISTINCT visitor_id) AS total_visitors FROM unique_visitors_daily');
       const [[visitorDaysRow]] = await db.query('SELECT COUNT(*) AS total_visitor_days FROM unique_visitors_daily');
       const [[viewsRow]] = await db.query('SELECT COUNT(*) AS total_page_views FROM visitor_events');
@@ -459,11 +406,9 @@ app.get('/api/admin/visitors', requireAdminAuth, async (req, res) => {
         visitor_events: recentEvents,
       });
     } catch (e) {
-      console.error('Admin visitors query error:', e.message);
+      console.error('Admin visitors query error:', e.code || e.message);
       return res.status(500).json({ ok: false, error: 'Failed to fetch visitor records.' });
     }
-  }
-  res.json({ ok: false, source: 'none', error: 'Database connection not active' });
 });
 
 if (fs.existsSync(dist)) {
