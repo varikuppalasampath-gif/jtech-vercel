@@ -13,7 +13,16 @@ import Contact from './pages/Contact.jsx'
 import PageHead from './components/PageHead.jsx'
 import GoogleAnalytics from './components/GoogleAnalytics.jsx'
 import CursorInteraction from './components/CursorInteraction.jsx'
-import VisitorDashboard from './components/VisitorDashboard.jsx'
+import ProtectedRoute from './components/ProtectedRoute.jsx'
+import { AuthProvider } from './context/AuthContext.jsx'
+import { AdminCacheProvider } from './context/AdminCacheContext.jsx'
+import Login from './pages/Login.jsx'
+import Dashboard from './pages/Dashboard.jsx'
+import DynamicTable from './pages/data/DynamicTable.jsx'
+import TableManagement from './pages/admin/TableManagement.jsx'
+import UserPermissions from './pages/admin/UserPermissions.jsx'
+import AuditLogs from './pages/admin/AuditLogs.jsx'
+import { getPublicVisitorStats, trackPublicVisitor } from './services/tableService.js'
 
 import { PHONE, NAV, PAGE_METADATA } from './constants.js'
 
@@ -36,48 +45,24 @@ export function Shell() {
   const [open, setOpen] = useState(false)
   const [scrolled, setScrolled] = useState(false)
   const [topic, setTopic] = useState('Request a quotation')
-  const [visitorStats, setVisitorStats] = useState(() => {
-    try {
-      const cached = localStorage.getItem('jtech_visitor_stats')
-      return cached ? JSON.parse(cached) : null
-    } catch (_) {
-      return null
-    }
-  })
-  const [statsLoading, setStatsLoading] = useState(false)
-  const [statsError, setStatsError] = useState(null)
-  const [dashboardOpen, setDashboardOpen] = useState(false)
+  const [visitorStats, setVisitorStats] = useState(null)
+  const [statsLoading, setStatsLoading] = useState(true)
   const lastTrackedRef = useRef('')
   const { pathname } = useLocation()
 
   const fetchStats = async (record = false, path = pathname) => {
     setStatsLoading(true)
-    setStatsError(null)
     try {
       const vid = getOrCreateVisitorId()
-      const url = '/api/visitors'
-      const options = record
-        ? {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ visitor_id: vid, page_path: path }),
-          }
-        : { method: 'GET' }
+      const data = record
+        ? await trackPublicVisitor(vid, path)
+        : await getPublicVisitorStats()
 
-      const res = await fetch(url, options)
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const data = await res.json()
-      if (data && data.ok) {
+      if (data && (data.ok || data.total_unique_visitors != null || data.total_visitors != null)) {
         setVisitorStats(data)
-        try {
-          localStorage.setItem('jtech_visitor_stats', JSON.stringify(data))
-        } catch (_) { }
-      } else {
-        throw new Error(data?.error || 'Failed to fetch visitor statistics')
       }
     } catch (err) {
-      console.warn('Visitor stats error:', err.message)
-      setStatsError(err.message)
+      console.warn('Visitor stats unavailable:', err.message)
     } finally {
       setStatsLoading(false)
     }
@@ -105,8 +90,13 @@ export function Shell() {
     const ogUrl = document.querySelector('meta[property="og:url"]')
     if (ogUrl) ogUrl.setAttribute('content', meta.canonical)
 
-    // Deduplicate tracking calls (prevents double counting in React Strict Mode)
-    if (lastTrackedRef.current !== pathname) {
+    // Deduplicate tracking calls on public routes only
+    const isAdminRoute =
+      pathname === '/login' ||
+      pathname === '/dashboard' ||
+      pathname.startsWith('/admin')
+
+    if (!isAdminRoute && lastTrackedRef.current !== pathname) {
       lastTrackedRef.current = pathname
       fetchStats(true, pathname)
     }
@@ -151,6 +141,34 @@ export function Shell() {
           <Route path="/projects" element={<Projects />} />
           <Route path="/careers" element={<Careers />} />
           <Route path="/contact" element={<Contact topic={topic} setTopic={setTopic} />} />
+
+          {/* Hidden admin & management routes (not listed in public navigation) */}
+          <Route path="/login" element={<Login />} />
+          <Route path="/dashboard" element={
+            <ProtectedRoute allowedRoles={['admin', 'editor', 'viewer']}>
+              <Dashboard />
+            </ProtectedRoute>
+          } />
+          <Route path="/admin/data/:table" element={
+            <ProtectedRoute allowedRoles={['admin', 'editor', 'viewer']}>
+              <DynamicTable />
+            </ProtectedRoute>
+          } />
+          <Route path="/admin/tables" element={
+            <ProtectedRoute allowedRoles={['admin']}>
+              <TableManagement />
+            </ProtectedRoute>
+          } />
+          <Route path="/admin/permissions" element={
+            <ProtectedRoute allowedRoles={['admin']}>
+              <UserPermissions />
+            </ProtectedRoute>
+          } />
+          <Route path="/admin/audit-logs" element={
+            <ProtectedRoute allowedRoles={['admin']}>
+              <AuditLogs />
+            </ProtectedRoute>
+          } />
           <Route path="*" element={
             <>
               <PageHead title="Page not found" text="That page does not exist." />
@@ -164,37 +182,22 @@ export function Shell() {
         <div className="wrap foot">
           <img src="/logo.png" alt="Jtech" width="200" height="45" />
           <span>© {new Date().getFullYear()} Jtech Mechatronics and AI Solutions Pvt. Ltd. All rights reserved.</span>
-          <button
-            type="button"
-            className="visitor-badge"
-            onClick={() => setDashboardOpen(true)}
-            title="Click to view Visitor Analytics Dashboard"
-            aria-label="View Visitor Analytics Dashboard"
-          >
+          <div className="visitor-badge" aria-label="Total unique website visitors">
             <span className="live-dot" aria-hidden="true" />
-            <Users size={14} />
+            <Users size={14} aria-hidden="true" />
             <span>
               Visitors:{' '}
               <strong>
-                {visitorStats?.total_visitors != null
-                  ? visitorStats.total_visitors.toLocaleString()
+                {(visitorStats?.total_unique_visitors ?? visitorStats?.total_visitors) != null
+                  ? Number(visitorStats.total_unique_visitors ?? visitorStats.total_visitors).toLocaleString()
                   : statsLoading
                     ? '...'
-                    : '1'}
+                    : '—'}
               </strong>
             </span>
-          </button>
+          </div>
         </div>
       </footer>
-
-      <VisitorDashboard
-        isOpen={dashboardOpen}
-        onClose={() => setDashboardOpen(false)}
-        stats={visitorStats}
-        loading={statsLoading}
-        error={statsError}
-        onRefresh={() => fetchStats(false)}
-      />
 
       <a
         className="wa"
@@ -212,8 +215,12 @@ export function Shell() {
 export default function App() {
   return (
     <BrowserRouter>
-      <GoogleAnalytics />
-      <Shell />
+      <AuthProvider>
+        <AdminCacheProvider>
+          <GoogleAnalytics />
+          <Shell />
+        </AdminCacheProvider>
+      </AuthProvider>
     </BrowserRouter>
   )
 }

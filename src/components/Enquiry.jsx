@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Send, CheckCircle2, AlertCircle, Mail } from 'lucide-react'
 import { SERVICES, handleEmailClick } from '../constants.js'
+import { submitPublicEnquiry } from '../services/tableService.js'
 
 function InputField({ id, label, type = 'text', auto, full, value, onChange, error }) {
   return (
@@ -42,6 +43,8 @@ export default function Enquiry({ topic, setTopic }) {
 
   async function submit(e) {
     e.preventDefault()
+    if (state.s === 'sending') return
+
     const er = {}
     if (v.name.trim().length < 2) er.name = 'Enter your name.'
     if (!/^\S+@\S+\.\S+$/.test(v.email)) er.email = 'Enter a valid email address.'
@@ -51,20 +54,41 @@ export default function Enquiry({ topic, setTopic }) {
 
     setState({ s: 'sending', m: '' })
     try {
-      const r = await fetch('/api/enquiry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...v, topic }),
-      })
-      const j = await r.json()
-      if (!r.ok || !j.ok) throw new Error(j.error || 'Server could not deliver email.')
+      const payload = { ...v, topic }
+
+      // 1. Persist enquiry to PHP REST API (https://api.jtech-ai.com/public/enquiry)
+      // 2. Preserve Resend email notification via existing /api/enquiry endpoint
+      const [phpRes, mailRes] = await Promise.allSettled([
+        submitPublicEnquiry(payload),
+        fetch('/api/enquiry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }).then(async (r) => {
+          const j = await r.json().catch(() => ({}))
+          if (!r.ok || !j.ok) throw new Error(j.error || 'Email notification failed.')
+          return j
+        }),
+      ])
+
+      // Surface validation or rate-limit errors from PHP API immediately
+      if (phpRes.status === 'rejected' && (phpRes.reason?.status === 422 || phpRes.reason?.status === 429)) {
+        throw phpRes.reason
+      }
+
+      if (phpRes.status === 'rejected' && mailRes.status === 'rejected') {
+        throw new Error(mailRes.reason?.message || phpRes.reason?.message || 'Server could not deliver enquiry.')
+      }
+
       setState({ s: 'ok', m: 'Enquiry sent. We will reply within one working day.' })
       setV({ name: '', company: '', email: '', phone: '', message: '', website: '' })
     } catch (x) {
-      console.warn('Backend enquiry submission failed:', x.message)
+      console.warn('Enquiry submission failed:', x.message)
       setState({
         s: 'bad',
-        m: 'Could not send directly from website. Please click below to send via Gmail:',
+        m: x.status === 422 || x.status === 429
+          ? x.message
+          : 'Could not send directly from website. Please click below to send via Gmail:',
       })
     }
   }
