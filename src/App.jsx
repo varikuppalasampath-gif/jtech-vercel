@@ -99,6 +99,8 @@ export function Shell() {
     if (!isAdminRoute && lastTrackedRef.current !== pathname) {
       lastTrackedRef.current = pathname
       fetchStats(true, pathname)
+    } else if (isAdminRoute && visitorStats === null) {
+      fetchStats(false, pathname)
     }
   }, [pathname])
 
