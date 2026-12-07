@@ -20,7 +20,7 @@ app.use(helmet({
       styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com'],
       imgSrc: ["'self'", 'data:', 'https://www.google.com', 'https://maps.gstatic.com', 'https://maps.googleapis.com'],
-      connectSrc: ["'self'", 'https://www.google-analytics.com', 'https://analytics.google.com'],
+      connectSrc: ["'self'", 'https://api.jtech-ai.com', 'https://www.google-analytics.com', 'https://analytics.google.com'],
       frameSrc: ["'self'", 'https://www.google.com', 'https://maps.google.com'],
     }
   },
