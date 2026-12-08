@@ -84,11 +84,11 @@ export default function Login() {
         title="Admin Sign In"
         text="Sign in to access the JTech AI management console."
       />
-      <section className="sec alt">
-        <div className="wrap" style={{ maxWidth: '30rem' }}>
-          <form onSubmit={handleSubmit} noValidate className="admin-card" autoComplete="on">
-            <h2 style={{ fontSize: '1.55rem', marginBottom: '0.35rem' }}>Console Sign In</h2>
-            <p style={{ color: 'var(--mute)', fontSize: '0.92rem', margin: '0 0 1.4rem' }}>
+      <section className="sec alt admin-login-sec">
+        <div className="wrap admin-login-wrap">
+          <form onSubmit={handleSubmit} noValidate className="admin-card admin-login-card" autoComplete="on">
+            <h2 className="admin-login-title">Console Sign In</h2>
+            <p className="admin-login-sub">
               Authorized JTech AI personnel only.
             </p>
 

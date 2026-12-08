@@ -47,19 +47,19 @@ export default function AdminLayout({ title, subtitle, children }) {
   }
 
   return (
-    <section className="sec alt" style={{ paddingTop: '7.5rem', minHeight: '82vh' }}>
+    <section className="sec alt admin-shell">
       <div className="wrap">
         <div className="admin-topbar">
-          <div>
+          <div className="admin-topbar-meta">
             <div className="admin-role-pill">
-              <Database size={13} />
+              <Database size={13} aria-hidden="true" />
               <span>Role: <strong>{user?.role || 'user'}</strong> · {user?.email}</span>
             </div>
             <h1 className="admin-title">{title}</h1>
             {subtitle && <p className="admin-sub">{subtitle}</p>}
           </div>
-          <button type="button" className="btn sm" onClick={handleLogout}>
-            <LogOut size={15} /> Sign Out
+          <button type="button" className="btn sm admin-signout-btn" onClick={handleLogout}>
+            <LogOut size={15} aria-hidden="true" /> Sign Out
           </button>
         </div>
 

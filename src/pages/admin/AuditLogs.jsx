@@ -60,9 +60,9 @@ export default function AuditLogs() {
             onChange={(e) => setActionFilter(e.target.value)}
             placeholder="Filter by action or table..."
             aria-label="Filter audit logs"
-            style={{ maxWidth: '18rem' }}
+            className="admin-audit-filter"
           />
-          <button type="button" className="proj-btn" onClick={() => loadLogs(true)} disabled={loading}>
+          <button type="button" className="proj-btn admin-touch-btn" onClick={() => loadLogs(true)} disabled={loading}>
             <RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh
           </button>
         </div>

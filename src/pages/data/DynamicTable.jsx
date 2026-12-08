@@ -249,17 +249,17 @@ export default function DynamicTable() {
             />
           </div>
 
-          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <div className="admin-toolbar-actions">
             {(isVisitorReadOnly || isViewer) && (
               <span className="admin-readonly-tag">
-                <Lock size={13} /> Read-Only
+                <Lock size={13} aria-hidden="true" /> Read-Only
               </span>
             )}
-            <button type="button" className="proj-btn" onClick={() => loadRows(true)} disabled={loading}>
+            <button type="button" className="proj-btn admin-touch-btn" onClick={() => loadRows(true)} disabled={loading} aria-label="Refresh records">
               <RefreshCw size={14} className={loading ? 'spin' : ''} />
             </button>
             {canCreate && (
-              <button type="button" className="btn sm" onClick={openCreate}>
+              <button type="button" className="btn sm admin-touch-btn" onClick={openCreate}>
                 <Plus size={15} /> New Record
               </button>
             )}
@@ -368,7 +368,7 @@ export default function DynamicTable() {
 
       {modalMode && (
         <div className="vmodal-backdrop" onClick={() => setModalMode(null)} role="dialog" aria-modal="true">
-          <div className="vmodal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '34rem' }}>
+          <div className="vmodal-content admin-modal-content" onClick={(e) => e.stopPropagation()}>
             <div className="vmodal-header">
               <h3>{modalMode === 'create' ? `New ${table} record` : `Edit ${table} #${editingId}`}</h3>
               <button type="button" className="vmodal-icon-btn" onClick={() => setModalMode(null)} aria-label="Close">

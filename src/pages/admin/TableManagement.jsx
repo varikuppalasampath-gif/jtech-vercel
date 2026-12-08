@@ -63,9 +63,9 @@ export default function TableManagement() {
       subtitle="Discover MySQL base tables and manage API allowlist status."
     >
       <div className="admin-card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-          <h2 style={{ fontSize: '1.2rem' }}>Database Tables (jtech_db)</h2>
-          <button type="button" className="proj-btn" onClick={() => loadTables(true)} disabled={loading}>
+        <div className="admin-card-head">
+          <h2>Database Tables (jtech_db)</h2>
+          <button type="button" className="proj-btn admin-touch-btn" onClick={() => loadTables(true)} disabled={loading}>
             <RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh
           </button>
         </div>

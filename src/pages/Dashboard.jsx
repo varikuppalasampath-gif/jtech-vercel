@@ -98,7 +98,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      <div className="admin-kpi-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))' }}>
+      <div className="admin-kpi-grid">
         <div className="admin-card">
           <div className="vmodal-card-top">
             <span className="vmodal-card-label">Total Enquiries</span>

@@ -72,9 +72,9 @@ export default function UserPermissions() {
       subtitle="Manage editor and viewer table access. Visitor tracking tables remain read-only."
     >
       <div className="admin-card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-          <h2 style={{ fontSize: '1.2rem' }}>Editor &amp; Viewer Permissions</h2>
-          <button type="button" className="proj-btn" onClick={() => loadPermissions(true)} disabled={loading}>
+        <div className="admin-card-head">
+          <h2>Editor &amp; Viewer Permissions</h2>
+          <button type="button" className="proj-btn admin-touch-btn" onClick={() => loadPermissions(true)} disabled={loading}>
             <RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh
           </button>
         </div>
