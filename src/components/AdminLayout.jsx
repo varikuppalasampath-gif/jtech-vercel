@@ -64,7 +64,7 @@ export default function AdminLayout({ title, subtitle, children }) {
         </div>
 
         <div className="admin-tabs-shell">
-          <nav className="admin-tabs" role="tablist" aria-label="Management Dashboard Tabs">
+          <div className="admin-tabs" role="tablist" aria-label="Management Dashboard Tabs">
             {visibleTabs.map((tab) => {
               const Icon = tab.icon
               const isActive = tab.end ? pathname === tab.to : pathname.startsWith(tab.to)
@@ -90,7 +90,7 @@ export default function AdminLayout({ title, subtitle, children }) {
                 </NavLink>
               )
             })}
-          </nav>
+          </div>
         </div>
 
         <motion.div

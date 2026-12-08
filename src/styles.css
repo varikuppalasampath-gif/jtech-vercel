@@ -1847,7 +1847,9 @@ button.visitor-badge:hover {
 }
 
 .admin-tabs {
+    position: static;
     display: flex;
+    flex-direction: row;
     flex-wrap: nowrap;
     gap: .25rem;
     overflow-x: auto;
@@ -1888,7 +1890,8 @@ button.visitor-badge:hover {
 
 .admin-tab.active {
     color: var(--navy);
-    background: rgba(37, 99, 235, .08)
+    background: rgba(37, 99, 235, .08);
+    box-shadow: none
 }
 
 .admin-tab.active svg {
